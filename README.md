@@ -1,6 +1,6 @@
 # TON Payment Network
 
-<img align="right" src="https://github.com/user-attachments/assets/ff51e55e-2cfe-4fcf-9100-3d62c6fc5a1b" width="420px">
+<img align="right" src="https://github.com/user-attachments/assets/ff51e55e-2cfe-4fcf-9100-3d62c6fc5a1b" width="420px">juniorvini3315-eng/ton-payment-network
 
 TON Payment Network is a fast, scalable, and low-cost **peer-to-peer payment network** built on top of the TON Blockchain.  
 It allows users to send and receive payments instantly, without paying fees for every transaction on the blockchain.
