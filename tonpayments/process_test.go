@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"math"
 	"math/big"
 	"path/filepath"
 	"testing"
@@ -16,6 +17,59 @@ import (
 	"github.com/xssnick/tonutils-go/address"
 	"github.com/xssnick/tonutils-go/tlb"
 )
+
+func TestIncrementStatesSeqno(t *testing.T) {
+	svc := &Service{key: ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))}
+	ch := &db.Channel{
+		ID:    make([]byte, 16),
+		Our:   db.Side{Data: db.NewAgreedData(), LatestCommitedSeqno: 7},
+		Their: db.Side{Data: db.NewAgreedData()},
+	}
+	for _, tc := range []struct {
+		details any
+		want    uint64
+	}{
+		{nil, 8},
+		{rollbackDetails{}, 9},
+	} {
+		_, state, err := svc.updateOurStateWithAction(t.Context(), ch, transport.IncrementStatesAction{}, tc.details)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if state.Body.Seqno != tc.want {
+			t.Fatalf("increment with %T: seqno = %d, want %d", tc.details, state.Body.Seqno, tc.want)
+		}
+	}
+
+	ch.Our.LatestCommitedSeqno = math.MaxUint64 - 1
+	if _, _, err := svc.updateOurStateWithAction(t.Context(), ch, transport.IncrementStatesAction{}, rollbackDetails{}); err == nil {
+		t.Fatal("rollback must not wrap the state seqno")
+	}
+}
+
+func TestValidNextStateSeqno(t *testing.T) {
+	inc := transport.IncrementStatesAction{}
+	exchange := transport.IncrementStatesAction{WantResponse: true}
+	for _, tc := range []struct {
+		action            transport.Action
+		current, proposed uint64
+		want              bool
+	}{
+		{inc, 7, 8, true},
+		{inc, 7, 9, true},
+		{inc, 7, 10, false},
+		{inc, math.MaxUint64 - 1, 0, false},
+		{exchange, 7, 8, true},
+		{exchange, 7, 9, false},
+		{transport.AddConditionalAction{}, 7, 8, true},
+		{transport.AddConditionalAction{}, 7, 9, false},
+		{transport.SwapAction{}, 7, 9, false},
+	} {
+		if got := validNextStateSeqno(tc.current, tc.proposed, tc.action); got != tc.want {
+			t.Errorf("%+v: seqno %d -> %d valid = %v, want %v", tc.action, tc.current, tc.proposed, got, tc.want)
+		}
+	}
+}
 
 func TestProcessActionRequestExecuteTransactionAction_IdempotentRetryForSameWalletSeqno(t *testing.T) {
 	svc, theirKey, channelAddr := newExecuteTxActionRequestTestService(t, 11, 11)

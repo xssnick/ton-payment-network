@@ -318,9 +318,8 @@ func (s *Service) taskExecutor() {
 
 					if err = s.proposeAction(ctx, lockId, data.ChannelAddress, data.TransportAction, cond); err != nil {
 						if errors.Is(err, ErrDenied) {
-							// ensure that state was not modified on the other side by sending newer state without this conditional
-							if err := s.proposeAction(ctx, lockId, data.ChannelAddress, transport.IncrementStatesAction{WantResponse: false}, nil); err != nil {
-								return fmt.Errorf("failed to increment states on conditional revert: %w", err)
+							if err := s.confirmRollback(ctx, lockId, data.ChannelAddress); err != nil {
+								return err
 							}
 
 							return s.db.Transaction(ctx, func(ctx context.Context) error {
@@ -479,9 +478,8 @@ func (s *Service) taskExecutor() {
 
 					if err = s.proposeAction(ctx, lockId, data.ChannelAddress, data.TransportAction, cond); err != nil {
 						if errors.Is(err, ErrDenied) {
-							// ensure that state was not modified on the other side by sending newer state without this conditional
-							if err := s.proposeAction(ctx, lockId, data.ChannelAddress, transport.IncrementStatesAction{WantResponse: false}, nil); err != nil {
-								return fmt.Errorf("failed to increment states on conditional revert: %w", err)
+							if err := s.confirmRollback(ctx, lockId, data.ChannelAddress); err != nil {
+								return err
 							}
 
 							return s.db.Transaction(ctx, func(ctx context.Context) error {
@@ -562,9 +560,8 @@ func (s *Service) taskExecutor() {
 
 					if err = s.proposeAction(ctx, lockId, data.ChannelAddress, data.TransportAction, nil); err != nil {
 						if errors.Is(err, ErrDenied) {
-							// ensure that state was not modified on the other side by sending newer state without this conditional
-							if err := s.proposeAction(ctx, lockId, data.ChannelAddress, transport.IncrementStatesAction{WantResponse: false}, nil); err != nil {
-								return fmt.Errorf("failed to increment states on conditional revert: %w", err)
+							if err := s.confirmRollback(ctx, lockId, data.ChannelAddress); err != nil {
+								return err
 							}
 
 							log.Warn().Msg("swap is denied, revert confirmation sent")
@@ -1432,6 +1429,13 @@ func (s *Service) taskExecutor() {
 			}
 		}()
 	}
+}
+
+func (s *Service) confirmRollback(ctx context.Context, lockId int64, channelAddress string) error {
+	if err := s.proposeAction(ctx, lockId, channelAddress, transport.IncrementStatesAction{}, rollbackDetails{}); err != nil {
+		return fmt.Errorf("failed to confirm rollback of rejected proposal: %w", err)
+	}
+	return nil
 }
 
 // touchWorker - forces worker to check db tasks

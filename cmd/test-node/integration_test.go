@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -165,6 +166,27 @@ func TestIntegration_DerivativesOpen_RejectByHedgeServer(t *testing.T) {
 	waitActiveChannelReady(t, node1, ch12.Our.Address)
 	waitActiveChannelReady(t, node2, ch21.Our.Address)
 
+	var rejected atomic.Pointer[payments.StateBody]
+	peer := hub.get(node2.pub)
+	peer.mu.Lock()
+	peer.afterQuery = func(msg, response any) error {
+		q, _ := msg.(transport.ProposeAction)
+		if _, ok := q.Action.(transport.AddConditionalAction); !ok {
+			return nil
+		}
+		decision, ok := response.(transport.ProposalDecision)
+		if !ok || decision.Agreed || decision.Reason == dbpkg.ErrChannelBusy.Error() {
+			return nil
+		}
+		var state payments.StateBodySigned
+		if err := tlb.Parse(&state, q.SignedState); err != nil {
+			return err
+		}
+		rejected.Store(&state.Body)
+		return nil
+	}
+	peer.mu.Unlock()
+
 	derivID, err := openDerivativeForTest(context.Background(), node1, ch12.Our.Address, true, 10, "0.01")
 	if err != nil {
 		t.Fatalf("queueing derivative open failed: %v", err)
@@ -181,8 +203,11 @@ func TestIntegration_DerivativesOpen_RejectByHedgeServer(t *testing.T) {
 		}
 
 		meta, metaErr := node1.svc.GetVirtualChannelMeta(context.Background(), positionKeyNode1)
-		if metaErr == nil && meta.Status == dbpkg.ConditionalStateActive {
-			return false, fmt.Sprintf("node1 derivative is still active with status=%d", meta.Status)
+		if metaErr != nil {
+			return false, metaErr.Error()
+		}
+		if meta.Status != dbpkg.ConditionalStateWantRemove {
+			return false, fmt.Sprintf("waiting for rollback of rejected derivative, status=%d", meta.Status)
 		}
 
 		hedged, closed := hedgeServer.counts()
@@ -191,6 +216,28 @@ func TestIntegration_DerivativesOpen_RejectByHedgeServer(t *testing.T) {
 		}
 		return true, "derivative open rejected and no incoming derivative was stored"
 	})
+
+	proposal := rejected.Load()
+	if proposal == nil {
+		t.Fatal("expected a rejected add conditional proposal")
+	}
+	checkRollback := func(node *testNode, before *dbpkg.Channel) {
+		t.Helper()
+		after, err := node.db.GetChannel(t.Context(), before.Our.Address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := after.LoadSignedState().Body.Seqno, proposal.Seqno+1; got != want {
+			t.Fatalf("node %d rollback seqno = %d, want %d (rejected seqno %d)", node.idx, got, want, proposal.Seqno)
+		}
+		assertPendingData(t, after.Our.Data, before.Our.Data)
+		assertPendingData(t, after.Their.Data, before.Their.Data)
+	}
+	checkRollback(node1, ch12)
+	checkRollback(node2, ch21)
+	if _, err := node1.db.GetChannelPendingState(t.Context(), ch12, *proposal); !errors.Is(err, dbpkg.ErrNotFound) {
+		t.Fatalf("rollback must remove the rejected pending state, got %v", err)
+	}
 }
 
 func TestIntegration_DerivativesOpen_RejectByInvalidHedgeSignature(t *testing.T) {

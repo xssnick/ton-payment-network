@@ -123,8 +123,8 @@ func (s *Service) ProcessAction(ctx context.Context, key ed25519.PublicKey, lock
 		return currentState, nil
 	}
 
-	if proposedState.Body.Seqno != currentState.Body.Seqno+1 {
-		return nil, fmt.Errorf("incorrect state seqno %d, want %d", proposedState.Body.Seqno, currentState.Body.Seqno+1)
+	if !validNextStateSeqno(currentState.Body.Seqno, proposedState.Body.Seqno, action) {
+		return nil, fmt.Errorf("incorrect state seqno %d after %d for %T", proposedState.Body.Seqno, currentState.Body.Seqno, action)
 	}
 
 	log.Debug().Str("action", reflect.TypeOf(action).String()).Msg("action process")

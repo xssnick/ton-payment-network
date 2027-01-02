@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"reflect"
 	"time"
@@ -23,15 +24,36 @@ import (
 	"github.com/xssnick/tonutils-go/tvm/cell"
 )
 
+// The rejected proposal was already signed at N+1. A rollback must be
+// strictly newer for the contract to accept it as a challenge.
+const rollbackSeqnoStep = 2
+
+type rollbackDetails struct{}
+
+func validNextStateSeqno(current, proposed uint64, action transport.Action) bool {
+	if proposed <= current {
+		return false
+	}
+	if proposed-current == 1 {
+		return true
+	}
+	inc, ok := action.(transport.IncrementStatesAction)
+	return ok && !inc.WantResponse && proposed-current == rollbackSeqnoStep
+}
+
 func (s *Service) updateOurStateWithAction(ctx context.Context, channel *db.Channel, action transport.Action, details any) (func(ctx context.Context) error, *payments.StateBodySigned, error) {
 	var onSuccess func(ctx context.Context) error
 
 	var idempotency bool
 
 	state := channel.LoadSignedState()
+	seqnoStep := uint64(1)
 
 	switch act := action.(type) {
 	case transport.IncrementStatesAction:
+		if _, rollback := details.(rollbackDetails); rollback {
+			seqnoStep = rollbackSeqnoStep
+		}
 	case transport.AddConditionalAction:
 		cond, ok := details.(payments.Conditional)
 		if !ok || cond == nil {
@@ -751,7 +773,10 @@ func (s *Service) updateOurStateWithAction(ctx context.Context, channel *db.Chan
 	}
 
 	if !idempotency {
-		state.Body.Seqno++
+		if state.Body.Seqno > math.MaxUint64-seqnoStep {
+			return nil, nil, fmt.Errorf("state seqno overflow")
+		}
+		state.Body.Seqno += seqnoStep
 
 		our, their := &state.Body.A, &state.Body.B
 		if !channel.WeLeft {
